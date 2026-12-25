@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vanishing Directions · Cricket Ball Tracking (Module 4)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <!-- 3D WebGL Viewport -->
+      <canvas id="stadium-canvas"></canvas>
+
+      <!-- Top Bar: Title + Rank-Nullity Hero Badge + API Status -->
+      <header id="top-bar">
+        <div class="brand-card">
+          <div class="title-block">
+            <h1>Vanishing Directions</h1>
+            <span class="subtitle">Module 4 · Linear Transformations, Null Space, Rank &amp; Nullity</span>
+          </div>
+        </div>
+
+        <div id="rn-banner" class="rn-banner rank-3">
+          <span class="rn-dot"></span>
+          <span id="rn-equation" class="mono">Rank 3 + Nullity 0 = 3</span>
+          <span id="rn-status" class="rn-status">3D RECOVERED</span>
+        </div>
+
+        <div class="top-actions">
+          <div id="backend-badge" class="backend-badge offline" title="FastAPI NumPy/SciPy backend connection">
+            <span class="status-led"></span>
+            <span id="backend-text">API Connecting…</span>
+          </div>
+          <button id="btn-toggle-math" class="icon-btn active" title="Show/Hide Math Panel">Math Panel</button>
+        </div>
+      </header>
+
+      <!-- Parallel / Collinear Camera Warning -->
+      <div id="parallel-warning" class="parallel-warning hidden">
+        ⚠ Parallel or opposite camera directions — Nullity stays <strong>1</strong>! Move a camera to break collinearity.
+      </div>
+
+      <!-- Left Panel: Cameras (1-4), 2D Views, Noise & Error Chart -->
+      <aside id="left-panel" class="side-panel left-panel"></aside>
+
+      <!-- Right Panel: Module 4 Matrices, Null Space, Range & Rank-Nullity -->
+      <aside id="right-panel" class="side-panel right-panel"></aside>
+
+      <!-- Short Hint Toast -->
+      <div id="toast" class="event-banner hidden"></div>
+
+      <!-- Minimal Bottom Control Bar -->
+      <footer id="bottom-bar"></footer>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

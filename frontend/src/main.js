@@ -1,0 +1,539 @@
+/**
+ * Vanishing Directions: Cricket Ball Tracking in 3D (Module 4 Linear Algebra)
+ *
+ * Focused core demo:
+ *  - Clean 3D cricket pitch (20.12 m x 3.05 m), stumps, and 360-degree OrbitControls
+ *  - 1 to 4 virtual orthographic cameras (linear maps R^3 -> R^2)
+ *  - Live dashed lines of sight (null space N(A_i)) intersecting at the ball
+ *  - Clickable 2D orthographic views -> draw full 3D preimage line
+ *  - Python FastAPI (NumPy & SciPy): matrix_rank, null_space, lstsq, RMSE chart
+ *  - Parallel camera demo (Nullity stays 1!)
+ */
+
+import './style.css';
+import * as THREE from 'three';
+
+import { CricketStadium } from './scene/stadium.js';
+import { CameraController, CAMERA_PRESETS } from './cameras/orbitPresets.js';
+import { TrackingOverlay, CAM_COLORS, cameraBasisLocal } from './cameras/trackingOverlay.js';
+import { simulateDelivery } from './physics/ballPhysics.js';
+import { api } from './api/client.js';
+import { render2DCameraViews } from './ui/cameraViews2D.js';
+import { renderErrorChart } from './ui/errorChart.js';
+import { renderMathPanel } from './ui/mathPanel.js';
+
+const EXTRA_CAM_PRESETS = [
+  { name: 'Cam 1 · Bowler', azimuth: 0, elevation: 12 },
+  { name: 'Cam 2 · Side', azimuth: 90, elevation: 10 },
+  { name: 'Cam 3 · Top-Ang', azimuth: 45, elevation: 60 },
+  { name: 'Cam 4 · Cover', azimuth: -50, elevation: 18 },
+];
+
+const VIEW_PRESETS = ['broadcast', 'side-on', 'top-down', 'free'];
+
+const state = {
+  // Delivery physics (compact core controls)
+  speedKmh: 138,
+  line: 'middle',
+  length: 'good',
+  airResistance: true,
+
+  // Virtual orthographic tracking cameras (1 to 4)
+  cameras: [
+    { ...EXTRA_CAM_PRESETS[0] },
+    { ...EXTRA_CAM_PRESETS[1] },
+  ],
+  selectedCamIdx: 0,
+  showLinesOfSight: true,
+  noiseStd: 0.03,
+
+  // Playback
+  phase: 'idle', // idle | ball | done
+  simTime: 0,
+  paused: false,
+  slowMo: 0.5,
+
+  // Active data & FastAPI results
+  delivery: null,
+  analysis: null,
+  reconstruction: null,
+  errorCurve: null,
+  showMath: true,
+};
+
+// ---------- THREE.JS SETUP ----------
+const canvas = document.getElementById('stadium-canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.15, 400);
+const camCtrl = new CameraController(camera, canvas);
+new CricketStadium(scene);
+const overlay = new TrackingOverlay(scene);
+
+// Exact 2D orthographic projection A_i * p sent to FastAPI /reconstruct
+function computeObservations2D(points3d, cams) {
+  return cams.map((cam) => {
+    const { right, up } = cameraBasisLocal(cam.azimuth, cam.elevation);
+    return points3d.map((p) => [
+      p[0] * right.x + p[1] * right.y + p[2] * right.z,
+      p[0] * up.x + p[1] * up.y + p[2] * up.z,
+    ]);
+  });
+}
+
+// ---------- UI CONTAINERS ----------
+const leftPanel = document.getElementById('left-panel');
+const rightPanel = document.getElementById('right-panel');
+const bottomBar = document.getElementById('bottom-bar');
+
+function buildLeftPanel() {
+  const selCam = state.cameras[Math.min(state.selectedCamIdx, state.cameras.length - 1)];
+
+  leftPanel.innerHTML = `
+    <div class="panel-section">
+      <div class="section-title">
+        <span>Tracking Cameras (${state.cameras.length}/4)</span>
+        <button id="btn-make-parallel" class="mini-btn" title="Align Cam 2 with Cam 1 to show Nullity stays 1">Demo Parallel</button>
+      </div>
+
+      <div class="grid-4">
+        ${[1, 2, 3, 4].map((n) => `
+          <button class="pill-btn ${state.cameras.length === n ? 'active' : ''}" data-camcount="${n}">${n} Cam${n > 1 ? 's' : ''}</button>
+        `).join('')}
+      </div>
+
+      <div class="control-row">
+        <div class="control-label"><span>Edit Camera</span></div>
+        <select id="sel-edit-cam">
+          ${state.cameras.map((c, i) => `<option value="${i}" ${i === state.selectedCamIdx ? 'selected' : ''}>${c.name}</option>`).join('')}
+        </select>
+      </div>
+
+      <div class="control-row">
+        <div class="control-label"><span>Azimuth</span><span class="val" id="val-cam-az">${Math.round(selCam.azimuth)}°</span></div>
+        <input type="range" id="rng-cam-az" min="-180" max="180" step="1" value="${selCam.azimuth}" />
+      </div>
+      <div class="control-row">
+        <div class="control-label"><span>Elevation</span><span class="val" id="val-cam-el">${Math.round(selCam.elevation)}°</span></div>
+        <input type="range" id="rng-cam-el" min="-10" max="85" step="1" value="${selCam.elevation}" />
+      </div>
+
+      <div class="control-row">
+        <div class="control-label"><span>2D Noise (σ)</span><span class="val" id="val-noise">${(state.noiseStd * 100).toFixed(1)} cm</span></div>
+        <input type="range" id="rng-noise" min="0" max="0.20" step="0.005" value="${state.noiseStd}" />
+      </div>
+
+      <label class="toggle-line">
+        <input type="checkbox" id="chk-los" ${state.showLinesOfSight ? 'checked' : ''} />
+        <span>Show Null-Space Lines of Sight</span>
+      </label>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title">
+        <span>2D Camera Views</span>
+        <button id="btn-clear-ray" class="mini-btn" style="padding:1px 6px;font-size:9px">Clear Ray</button>
+      </div>
+      <div style="font-size:10px;color:#94a3b8">Click any point in a 2D view to draw its full 3D preimage line (null space).</div>
+      <div id="cam-views-container" class="cam-views-grid"></div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title"><span>RMSE vs # Cameras (lstsq)</span></div>
+      <div id="error-chart-container"></div>
+    </div>
+  `;
+
+  leftPanel.querySelectorAll('[data-camcount]').forEach((b) => {
+    b.addEventListener('click', () => setCameraCount(Number(b.dataset.camcount)));
+  });
+
+  leftPanel.querySelector('#btn-make-parallel').addEventListener('click', () => {
+    if (state.cameras.length < 2) {
+      state.cameras.push({ ...EXTRA_CAM_PRESETS[1] });
+    }
+    state.cameras[1].azimuth = state.cameras[0].azimuth;
+    state.cameras[1].elevation = state.cameras[0].elevation;
+    state.selectedCamIdx = 1;
+    buildLeftPanel();
+    refreshCameraRays();
+    refreshTrackingMath();
+  });
+
+  leftPanel.querySelector('#sel-edit-cam').addEventListener('change', (e) => {
+    state.selectedCamIdx = Number(e.target.value);
+    buildLeftPanel();
+  });
+
+  const azRng = leftPanel.querySelector('#rng-cam-az');
+  const elRng = leftPanel.querySelector('#rng-cam-el');
+  const azVal = leftPanel.querySelector('#val-cam-az');
+  const elVal = leftPanel.querySelector('#val-cam-el');
+
+  const onAngleChange = () => {
+    const cam = state.cameras[state.selectedCamIdx];
+    cam.azimuth = Number(azRng.value);
+    cam.elevation = Number(elRng.value);
+    azVal.textContent = `${Math.round(cam.azimuth)}°`;
+    elVal.textContent = `${Math.round(cam.elevation)}°`;
+    refreshCameraRays();
+    scheduleTrackingMath();
+  };
+  azRng.addEventListener('input', onAngleChange);
+  elRng.addEventListener('input', onAngleChange);
+
+  const noiseRng = leftPanel.querySelector('#rng-noise');
+  const noiseVal = leftPanel.querySelector('#val-noise');
+  noiseRng.addEventListener('input', () => {
+    state.noiseStd = Number(noiseRng.value);
+    noiseVal.textContent = `${(state.noiseStd * 100).toFixed(1)} cm`;
+    scheduleTrackingMath();
+  });
+
+  leftPanel.querySelector('#chk-los').addEventListener('change', (e) => {
+    state.showLinesOfSight = e.target.checked;
+    overlay.setShowLinesOfSight(state.showLinesOfSight);
+  });
+
+  leftPanel.querySelector('#btn-clear-ray').addEventListener('click', () => {
+    overlay.clearClickedRay();
+  });
+
+  renderErrorChart(leftPanel.querySelector('#error-chart-container'), state.errorCurve);
+  refresh2DViews();
+}
+
+function buildRightPanel() {
+  rightPanel.innerHTML = `
+    <div class="panel-section">
+      <div class="section-title"><span>Module 4 · Linear Algebra Live</span></div>
+      <div id="math-container"></div>
+    </div>
+  `;
+  renderMathPanel(rightPanel.querySelector('#math-container'), state.analysis, state.reconstruction);
+}
+
+function buildBottomBar() {
+  bottomBar.innerHTML = `
+    <button id="btn-bowl" class="action-btn primary">▶ BOWL</button>
+    <button id="btn-replay" class="action-btn secondary">Replay</button>
+    <button id="btn-pause" class="action-btn secondary">${state.paused ? 'Play' : 'Pause'}</button>
+    <button id="btn-reset" class="action-btn secondary">Reset</button>
+
+    <div class="bar-divider"></div>
+
+    <div class="inline-ctrl">
+      <span>Speed</span>
+      <input type="range" id="rng-speed" min="80" max="150" step="1" value="${state.speedKmh}" style="width:74px" />
+      <span id="val-speed" class="mono">${state.speedKmh}</span>
+    </div>
+
+    <select id="sel-line" title="Ball Line">
+      <option value="off" ${state.line === 'off' ? 'selected' : ''}>Off</option>
+      <option value="middle" ${state.line === 'middle' ? 'selected' : ''}>Middle</option>
+      <option value="leg" ${state.line === 'leg' ? 'selected' : ''}>Leg</option>
+    </select>
+
+    <select id="sel-slowmo" title="Playback Speed">
+      <option value="1" ${state.slowMo === 1 ? 'selected' : ''}>1.0×</option>
+      <option value="0.5" ${state.slowMo === 0.5 ? 'selected' : ''}>0.5×</option>
+      <option value="0.25" ${state.slowMo === 0.25 ? 'selected' : ''}>0.25×</option>
+    </select>
+
+    <div class="scrubber-wrap">
+      <span id="time-readout" class="mono" style="font-size:10px;color:#94a3b8;min-width:34px">0.00s</span>
+      <input type="range" id="rng-scrub" min="0" max="1" step="0.005" value="0" />
+    </div>
+
+    <div class="bar-divider"></div>
+
+    <div class="preset-strip">
+      ${VIEW_PRESETS.map((id) => `
+        <button class="pill-btn ${camCtrl.activePreset === id ? 'active' : ''}" data-preset="${id}">${CAMERA_PRESETS[id].label}</button>
+      `).join('')}
+    </div>
+  `;
+
+  bottomBar.querySelector('#btn-bowl').addEventListener('click', startDelivery);
+  bottomBar.querySelector('#btn-replay').addEventListener('click', startReplay);
+  bottomBar.querySelector('#btn-reset').addEventListener('click', resetScene);
+  bottomBar.querySelector('#btn-pause').addEventListener('click', () => {
+    state.paused = !state.paused;
+    bottomBar.querySelector('#btn-pause').textContent = state.paused ? 'Play' : 'Pause';
+  });
+
+  const spRng = bottomBar.querySelector('#rng-speed');
+  const spVal = bottomBar.querySelector('#val-speed');
+  spRng.addEventListener('input', () => {
+    state.speedKmh = Number(spRng.value);
+    spVal.textContent = String(state.speedKmh);
+  });
+
+  bottomBar.querySelector('#sel-line').addEventListener('change', (e) => {
+    state.line = e.target.value;
+  });
+  bottomBar.querySelector('#sel-slowmo').addEventListener('change', (e) => {
+    state.slowMo = Number(e.target.value);
+  });
+
+  bottomBar.querySelector('#rng-scrub').addEventListener('input', (e) => {
+    if (!state.delivery) return;
+    state.paused = true;
+    bottomBar.querySelector('#btn-pause').textContent = 'Play';
+    state.phase = 'ball';
+    state.simTime = Number(e.target.value) * state.delivery.duration;
+    applyFrameAtTime(state.simTime, 0.016);
+  });
+
+  bottomBar.querySelectorAll('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      camCtrl.setPreset(btn.dataset.preset);
+      bottomBar.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
+  });
+}
+
+// Top-bar Math panel toggle
+document.getElementById('btn-toggle-math').addEventListener('click', (e) => {
+  state.showMath = !state.showMath;
+  rightPanel.classList.toggle('hidden', !state.showMath);
+  e.target.classList.toggle('active', state.showMath);
+});
+
+// ---------- HELPERS ----------
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 2200);
+}
+
+function setCameraCount(count) {
+  const n = Math.max(1, Math.min(4, count));
+  while (state.cameras.length < n) {
+    state.cameras.push({ ...EXTRA_CAM_PRESETS[state.cameras.length] });
+  }
+  while (state.cameras.length > n) {
+    state.cameras.pop();
+  }
+  state.selectedCamIdx = Math.min(state.selectedCamIdx, state.cameras.length - 1);
+  buildLeftPanel();
+  refreshCameraRays();
+  refreshTrackingMath();
+}
+
+function setBackendBadge(online) {
+  const badge = document.getElementById('backend-badge');
+  const text = document.getElementById('backend-text');
+  badge.className = `backend-badge ${online ? 'online' : 'offline'}`;
+  text.textContent = online ? 'NumPy API Live' : 'API Offline';
+}
+
+function updateRankBanner() {
+  if (!state.analysis) return;
+  const { rank, rankNullityCheck, hasParallelWarning } = state.analysis;
+  const banner = document.getElementById('rn-banner');
+  banner.className = `rn-banner ${rank === 3 ? 'rank-3' : 'rank-2'}`;
+  document.getElementById('rn-equation').textContent = rankNullityCheck.equation;
+  document.getElementById('rn-status').textContent = rank === 3 ? '3D RECOVERED' : 'DEPTH LOST';
+  document.getElementById('parallel-warning').classList.toggle('hidden', !hasParallelWarning);
+}
+
+function refreshCameraRays() {
+  const bp = overlay.ballMesh.position;
+  overlay.updateCamerasAndRays(state.cameras, [bp.x, bp.y, bp.z]);
+  refresh2DViews();
+}
+
+function refresh2DViews() {
+  const container = leftPanel.querySelector('#cam-views-container');
+  if (!container) return;
+  const trailPts = state.delivery ? state.delivery.trackingPoints : [];
+  const bp = [overlay.ballMesh.position.x, overlay.ballMesh.position.y, overlay.ballMesh.position.z];
+  render2DCameraViews(container, state.cameras, trailPts, bp, (camIdx, u, v) => {
+    const cam = state.cameras[camIdx];
+    const col = CAM_COLORS[camIdx % CAM_COLORS.length];
+    overlay.showClickedNullSpaceLine(cam, u, v, col);
+    showToast(`Drew 3D Null-Space Line from ${cam.name} at (${u.toFixed(1)}, ${v.toFixed(1)})`);
+  });
+}
+
+// ---------- FASTAPI LINEAR ALGEBRA CALLS ----------
+let mathTimer = null;
+function scheduleTrackingMath() {
+  if (mathTimer) clearTimeout(mathTimer);
+  mathTimer = setTimeout(refreshTrackingMath, 90);
+}
+
+async function refreshTrackingMath() {
+  try {
+    const analysis = await api.analyzeCameras(state.cameras);
+    state.analysis = analysis;
+    setBackendBadge(true);
+    updateRankBanner();
+
+    if (state.delivery && state.delivery.trackingPoints.length >= 4) {
+      const truth = state.delivery.trackingPoints;
+      const obs = computeObservations2D(truth, state.cameras);
+      const rec = await api.reconstruct(state.cameras, obs, truth, state.noiseStd, 42);
+      state.reconstruction = rec;
+      overlay.setReconstructedPath(rec.estimatedPoints, rec.rank);
+
+      const chartCams = state.cameras.length >= 4
+        ? state.cameras
+        : [...state.cameras, ...EXTRA_CAM_PRESETS.slice(state.cameras.length)];
+      const curveRes = await api.errorCurve(chartCams, truth, state.noiseStd, 8, 42);
+      state.errorCurve = curveRes.curve;
+    }
+
+    const mathEl = rightPanel.querySelector('#math-container');
+    if (mathEl) renderMathPanel(mathEl, state.analysis, state.reconstruction);
+    const chartEl = leftPanel.querySelector('#error-chart-container');
+    if (chartEl) renderErrorChart(chartEl, state.errorCurve);
+  } catch (err) {
+    setBackendBadge(false);
+    console.warn('FastAPI backend error:', err.message);
+  }
+}
+
+// ---------- DELIVERY PLAYBACK ----------
+function startDelivery() {
+  overlay.clearClickedRay();
+  state.paused = false;
+  bottomBar.querySelector('#btn-pause').textContent = 'Pause';
+
+  const delivery = simulateDelivery(
+    {
+      bowlerType: 'fast',
+      speedKmh: state.speedKmh,
+      line: state.line,
+      length: state.length,
+      releaseHeight: 2.04,
+      swing: 0.25,
+      spinRpm: 120,
+      spinAxisDeg: 90,
+      pitchGrip: 0.35,
+      windX: 0,
+      windZ: 0,
+      airResistance: state.airResistance,
+    },
+    { bowlerHand: 'R', batsmanHand: 'R', shotType: 'miss' },
+  );
+
+  // Trim playback right at stumps/keeper so every delivery is crisp and focused
+  state.delivery = delivery;
+  state.phase = 'ball';
+  state.simTime = 0;
+
+  overlay.setBallPosition(delivery.releasePos, 120, 0.016);
+  overlay.setTrueTrail(delivery.trackingPoints);
+  overlay.setBounceMarker(delivery.bouncePoint);
+  overlay.setShowGhost(false);
+
+  refreshCameraRays();
+  refreshTrackingMath();
+}
+
+function startReplay() {
+  if (!state.delivery) {
+    startDelivery();
+    return;
+  }
+  state.phase = 'ball';
+  state.simTime = 0;
+  state.paused = false;
+  bottomBar.querySelector('#btn-pause').textContent = 'Pause';
+}
+
+function resetScene() {
+  state.phase = 'idle';
+  state.delivery = null;
+  state.simTime = 0;
+  state.paused = false;
+  state.reconstruction = null;
+  state.errorCurve = null;
+  overlay.setTrueTrail([]);
+  overlay.setReconstructedPath([]);
+  overlay.setBounceMarker(null);
+  overlay.clearClickedRay();
+  overlay.setBallPosition([0.36, 2.04, 8.95], 0, 0.016);
+  bottomBar.querySelector('#time-readout').textContent = '0.00s';
+  bottomBar.querySelector('#rng-scrub').value = '0';
+  const mathEl = rightPanel.querySelector('#math-container');
+  if (mathEl) renderMathPanel(mathEl, state.analysis, null);
+  const chartEl = leftPanel.querySelector('#error-chart-container');
+  if (chartEl) renderErrorChart(chartEl, null);
+  refreshCameraRays();
+}
+
+function applyFrameAtTime(t, dt) {
+  const d = state.delivery;
+  if (!d || !d.trackingPoints.length) return;
+  const maxT = d.trackingTimes[d.trackingTimes.length - 1] || d.duration;
+
+  let idx = 0;
+  for (let i = 0; i < d.trackingTimes.length; i++) {
+    if (d.trackingTimes[i] <= t) idx = i;
+    else break;
+  }
+  const pos = d.trackingPoints[idx];
+  overlay.setBallPosition(pos, 120, dt);
+  overlay.updateCamerasAndRays(state.cameras, pos);
+
+  bottomBar.querySelector('#time-readout').textContent = `${t.toFixed(2)}s`;
+  bottomBar.querySelector('#rng-scrub').value = String(maxT > 0 ? Math.min(1, t / maxT) : 0);
+  refresh2DViews();
+}
+
+// ---------- LOOP ----------
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const rawDt = Math.min(clock.getDelta(), 0.05);
+  camCtrl.update();
+
+  if (state.phase === 'ball' && !state.paused && state.delivery) {
+    const dt = rawDt * state.slowMo;
+    const maxT = state.delivery.trackingTimes[state.delivery.trackingTimes.length - 1] || state.delivery.duration;
+    state.simTime += dt;
+    if (state.simTime >= maxT) {
+      state.simTime = maxT;
+      state.phase = 'done';
+    }
+    applyFrameAtTime(state.simTime, dt);
+  }
+
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'SELECT') {
+    e.preventDefault();
+    startDelivery();
+  }
+});
+
+// ---------- INIT ----------
+buildLeftPanel();
+buildRightPanel();
+buildBottomBar();
+refreshCameraRays();
+// Auto-bowl one sample delivery right on load so lines of sight, 2D views & RMSE chart pop immediately!
+startDelivery();
+animate();
