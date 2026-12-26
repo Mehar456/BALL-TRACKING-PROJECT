@@ -458,19 +458,26 @@ def predict_lbw_and_stumps(
     else:
         wickets_verdict = "MISSING"
 
-    # ICC-style final LBW decision
+    # ICC-style final LBW decision with explicit human-readable reason
+    pitch_cm = pitch_x * 100.0
     if pitching == "Outside Leg":
         decision = "NOT OUT"
-    elif impact_zone == "OUTSIDE OFF" and wickets_verdict == "HITTING":
+        reason = f"Pitched outside leg stump ({pitch_cm:+.1f} cm) — ICC Law 36"
+    elif impact_zone == "OUTSIDE OFF" and wickets_verdict != "MISSING":
         decision = "NOT OUT"
+        reason = f"Impact outside off stump ({imp_x * 100:+.1f} cm)"
     elif wickets_verdict == "MISSING":
         decision = "NOT OUT"
+        reason = "Projected ball misses the stumps"
     elif impact_zone == "UMPIRE'S CALL" or wickets_verdict == "UMPIRE'S CALL":
         decision = "UMPIRE'S CALL"
+        reason = "Ball edge clips within ±3.56 cm ball radius"
     elif pitching in ("In Line", "Outside Off", "Full Toss") and impact_zone == "IN LINE" and wickets_verdict == "HITTING":
         decision = "OUT"
+        reason = f"Pitched {pitching.lower()}, impact in line, hitting stumps"
     else:
         decision = "NOT OUT"
+        reason = "Did not satisfy LBW criteria"
 
     # Approximate height/line description
     if impact_y > STUMPS_HEIGHT + BALL_RADIUS:
@@ -496,9 +503,11 @@ def predict_lbw_and_stumps(
         "impactPoint": [round(impact_x, 4), round(max(0.0, impact_y), 4), round(stumps_z, 4)],
         "projectedPath": np.round(projected_path, 4).tolist(),
         "pitching": pitching,
+        "pitchOffsetCm": round(pitch_cm, 1),
         "impact": impact_zone,
         "wickets": wickets_verdict,
         "decision": decision,
+        "reason": reason,
         "detail": detail,
         "timeToStumps": round(dt_stumps, 4),
     }

@@ -99,9 +99,9 @@ export const LENGTH_Z_TARGETS = {
 export const LINE_X_TARGETS = {
   'wide-off': -0.58,
   'fourth-stump': -0.26,
-  off: -0.11,
+  off: -0.09,
   middle: 0.0,
-  leg: 0.12,
+  leg: 0.09,
   'outside-leg': 0.38,
 };
 

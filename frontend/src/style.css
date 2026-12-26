@@ -411,6 +411,91 @@ select:focus,
   border-radius: 4px;
 }
 
+/* ---------- COMPACT LBW VERDICT CARD ---------- */
+.lbw-card {
+  background: rgba(2, 6, 23, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 8px;
+  padding: 7px 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.lbw-item {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+.lbw-item strong {
+  display: block;
+  font-size: 11px;
+  color: #f8fafc;
+  font-family: var(--mono);
+  margin-top: 1px;
+}
+.lbw-item strong.hit { color: #f87171; }
+.lbw-item strong.miss { color: #4ade80; }
+.lbw-item strong.ump { color: #fbbf24; }
+.lbw-decision {
+  grid-column: span 2;
+  text-align: center;
+  padding: 5px 0;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  font-family: var(--mono);
+}
+.lbw-decision.out { background: rgba(185, 28, 28, 0.85); color: #fff; }
+.lbw-decision.notout { background: rgba(21, 128, 61, 0.85); color: #fff; }
+.lbw-decision.ump { background: rgba(180, 83, 9, 0.88); color: #fff; }
+.lbw-reason {
+  grid-column: span 2;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #e2e8f0;
+  text-align: center;
+  background: rgba(15, 23, 42, 0.72);
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+
+.action-btn.lbw {
+  background: linear-gradient(135deg, #d97706, #f59e0b);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.35);
+}
+
+/* ---------- DEDICATED LBW REVIEW POPUP ---------- */
+.lbw-review-modal {
+  position: fixed;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 286px;
+  background: rgba(7, 15, 34, 0.94);
+  border: 1.5px solid #f59e0b;
+  border-radius: 12px;
+  overflow: hidden;
+  z-index: 30;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.62);
+}
+.lbw-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: rgba(180, 83, 9, 0.38);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fef3c7;
+}
+.lbw-modal-body {
+  padding: 8px;
+}
+
 /* ---------- BOTTOM CONTROL BAR ---------- */
 #bottom-bar {
   position: fixed;

@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { CricketStadium } from './scene/stadium.js';
 import { CameraController, CAMERA_PRESETS } from './cameras/orbitPresets.js';
 import { TrackingOverlay, CAM_COLORS, cameraBasisLocal } from './cameras/trackingOverlay.js';
-import { simulateDelivery } from './physics/ballPhysics.js';
+import { simulateDelivery, STUMPS_Z } from './physics/ballPhysics.js';
 import { api } from './api/client.js';
 import { render2DCameraViews } from './ui/cameraViews2D.js';
 import { renderErrorChart } from './ui/errorChart.js';
@@ -58,6 +58,7 @@ const state = {
   analysis: null,
   reconstruction: null,
   errorCurve: null,
+  lbw: null,
   showMath: true,
 };
 
@@ -92,6 +93,31 @@ function computeObservations2D(points3d, cams) {
 const leftPanel = document.getElementById('left-panel');
 const rightPanel = document.getElementById('right-panel');
 const bottomBar = document.getElementById('bottom-bar');
+
+function renderLbwHtml(lbw) {
+  if (!lbw) {
+    const needCam = state.cameras.length < 2 || (state.analysis && state.analysis.rank < 3);
+    const msg = needCam
+      ? 'Need 2+ non-parallel cameras (Rank 3) to recover depth and predict LBW.'
+      : 'Press BOWL or LBW Review to predict stump impact from the reconstructed 3D path.';
+    return `<div style="color:#94a3b8;font-size:10px;line-height:1.4">${msg}</div>`;
+  }
+  const wCls = lbw.wickets === 'HITTING' ? 'hit' : lbw.wickets === "UMPIRE'S CALL" ? 'ump' : 'miss';
+  const dec = (lbw.decision || 'NOT OUT').toUpperCase();
+  const dCls = dec === 'OUT' ? 'out' : dec === "UMPIRE'S CALL" ? 'ump' : 'notout';
+  const pCls = lbw.pitching === 'Outside Leg' ? 'hit' : lbw.pitching === 'Outside Off' ? 'ump' : 'miss';
+  const reasonLine = lbw.reason ? `<div class="lbw-reason">${lbw.reason}</div>` : '';
+  return `
+    <div class="lbw-card">
+      <div class="lbw-item">PITCHING<strong class="${pCls}">${lbw.pitching}</strong></div>
+      <div class="lbw-item">IMPACT<strong>${lbw.impact || 'IN LINE'}</strong></div>
+      <div class="lbw-item">WICKETS<strong class="${wCls}">${lbw.wickets}</strong></div>
+      <div class="lbw-item">STUMPS<strong style="font-size:9.5px">${lbw.detail}</strong></div>
+      <div class="lbw-decision ${dCls}">${dec}</div>
+      ${reasonLine}
+    </div>
+  `;
+}
 
 function buildLeftPanel() {
   const selCam = state.cameras[Math.min(state.selectedCamIdx, state.cameras.length - 1)];
@@ -148,6 +174,11 @@ function buildLeftPanel() {
     <div class="panel-section">
       <div class="section-title"><span>RMSE vs # Cameras (lstsq)</span></div>
       <div id="error-chart-container"></div>
+    </div>
+
+    <div class="panel-section">
+      <div class="section-title"><span>LBW Verdict (from lstsq path)</span></div>
+      <div id="lbw-container">${renderLbwHtml(state.lbw)}</div>
     </div>
   `;
 
@@ -223,6 +254,7 @@ function buildRightPanel() {
 function buildBottomBar() {
   bottomBar.innerHTML = `
     <button id="btn-bowl" class="action-btn primary">▶ BOWL</button>
+    <button id="btn-lbw-review" class="action-btn lbw" title="Run accurate LBW Review using the reconstructed 3D path">LBW Review</button>
     <button id="btn-replay" class="action-btn secondary">Replay</button>
     <button id="btn-pause" class="action-btn secondary">${state.paused ? 'Play' : 'Pause'}</button>
     <button id="btn-reset" class="action-btn secondary">Reset</button>
@@ -239,6 +271,7 @@ function buildBottomBar() {
       <option value="off" ${state.line === 'off' ? 'selected' : ''}>Off</option>
       <option value="middle" ${state.line === 'middle' ? 'selected' : ''}>Middle</option>
       <option value="leg" ${state.line === 'leg' ? 'selected' : ''}>Leg</option>
+      <option value="outside-leg" ${state.line === 'outside-leg' ? 'selected' : ''}>Outside Leg</option>
     </select>
 
     <select id="sel-slowmo" title="Playback Speed">
@@ -262,6 +295,7 @@ function buildBottomBar() {
   `;
 
   bottomBar.querySelector('#btn-bowl').addEventListener('click', startDelivery);
+  bottomBar.querySelector('#btn-lbw-review').addEventListener('click', takeLbwReview);
   bottomBar.querySelector('#btn-replay').addEventListener('click', startReplay);
   bottomBar.querySelector('#btn-reset').addEventListener('click', resetScene);
   bottomBar.querySelector('#btn-pause').addEventListener('click', () => {
@@ -301,12 +335,91 @@ function buildBottomBar() {
   });
 }
 
-// Top-bar Math panel toggle
+// Top-bar Math panel toggle & LBW modal close button
 document.getElementById('btn-toggle-math').addEventListener('click', (e) => {
   state.showMath = !state.showMath;
   rightPanel.classList.toggle('hidden', !state.showMath);
   e.target.classList.toggle('active', state.showMath);
 });
+
+let lbwTimers = [];
+function closeLbwModal() {
+  lbwTimers.forEach((t) => clearTimeout(t));
+  lbwTimers = [];
+  document.getElementById('lbw-review-modal')?.classList.add('hidden');
+  overlay.setDrsMatVisible(false);
+}
+document.getElementById('btn-close-lbw').addEventListener('click', closeLbwModal);
+
+/**
+ * Dedicated LBW Review action:
+ *  - Requires Rank 3 (2+ non-parallel cameras)
+ *  - Computes fresh /lbw result from the np.linalg.lstsq reconstructed 3D path
+ *  - Cycles cleanly: TOP VIEW (Pitching) -> SIDE VIEW (Impact) -> STUMP VIEW (Wickets + OUT/NOT OUT + Reason)
+ */
+async function takeLbwReview() {
+  if (!state.analysis || state.analysis.rank < 3) {
+    showToast('Need 2+ non-parallel cameras (Rank 3) to take LBW Review!');
+    return;
+  }
+  if (!state.delivery || !state.reconstruction) {
+    startDelivery();
+    return;
+  }
+
+  closeLbwModal();
+  const lbw = await api.predictLbw(
+    state.reconstruction.estimatedPoints,
+    state.delivery.trackingTimes,
+    state.delivery.bounceIndex,
+    STUMPS_Z,
+  );
+  state.lbw = lbw;
+  overlay.setLbwProjection(lbw);
+  overlay.setDrsMatVisible(true);
+
+  const modal = document.getElementById('lbw-review-modal');
+  const tag = document.getElementById('lbw-angle-tag');
+  const body = document.getElementById('lbw-modal-body');
+  modal.classList.remove('hidden');
+
+  const lbwLeft = leftPanel.querySelector('#lbw-container');
+  if (lbwLeft) lbwLeft.innerHTML = renderLbwHtml(lbw);
+
+  // Step 1: Top-Down pitching view
+  tag.textContent = 'TOP VIEW · PITCHING';
+  camCtrl.setFollowGoal([0.2, 17, -3.5], [0, 0, -4.0], 0.12);
+  const pCls = lbw.pitching === 'Outside Leg' ? 'hit' : lbw.pitching === 'Outside Off' ? 'ump' : 'miss';
+  body.innerHTML = `
+    <div class="lbw-card">
+      <div class="lbw-item">PITCHING<strong class="${pCls}">${lbw.pitching}</strong></div>
+      <div class="lbw-item">OFFSET<strong>${lbw.pitchOffsetCm >= 0 ? '+' : ''}${lbw.pitchOffsetCm} cm</strong></div>
+      <div class="lbw-item">IMPACT<strong>CHECKING…</strong></div>
+      <div class="lbw-item">WICKETS<strong>PROJECTING…</strong></div>
+    </div>
+  `;
+
+  // Step 2: Side-On impact view
+  lbwTimers.push(setTimeout(() => {
+    tag.textContent = 'SIDE VIEW · IMPACT';
+    camCtrl.setFollowGoal([12.5, 2.3, -6.5], [0, 0.5, -8.5], 0.12);
+    body.innerHTML = `
+      <div class="lbw-card">
+        <div class="lbw-item">PITCHING<strong class="${pCls}">${lbw.pitching}</strong></div>
+        <div class="lbw-item">IMPACT<strong>${lbw.impact}</strong></div>
+        <div class="lbw-item">WICKETS<strong>PROJECTING…</strong></div>
+        <div class="lbw-item">STUMPS<strong>—</strong></div>
+      </div>
+    `;
+  }, 1100));
+
+  // Step 3: Stump-line final verdict with exact reason!
+  lbwTimers.push(setTimeout(() => {
+    tag.textContent = 'STUMP VIEW · VERDICT';
+    camCtrl.setFollowGoal([0.6, 1.35, -2.2], [0, 0.42, STUMPS_Z], 0.11);
+    body.innerHTML = renderLbwHtml(lbw);
+  }, 2200));
+}
 
 // ---------- HELPERS ----------
 let toastTimer = null;
@@ -394,12 +507,28 @@ async function refreshTrackingMath() {
         : [...state.cameras, ...EXTRA_CAM_PRESETS.slice(state.cameras.length)];
       const curveRes = await api.errorCurve(chartCams, truth, state.noiseStd, 8, 42);
       state.errorCurve = curveRes.curve;
+
+      if (rec.rank === 3) {
+        const lbw = await api.predictLbw(
+          rec.estimatedPoints,
+          state.delivery.trackingTimes,
+          state.delivery.bounceIndex,
+          STUMPS_Z,
+        );
+        state.lbw = lbw;
+        overlay.setLbwProjection(lbw);
+      } else {
+        state.lbw = null;
+        overlay.setLbwProjection(null);
+      }
     }
 
     const mathEl = rightPanel.querySelector('#math-container');
     if (mathEl) renderMathPanel(mathEl, state.analysis, state.reconstruction);
     const chartEl = leftPanel.querySelector('#error-chart-container');
     if (chartEl) renderErrorChart(chartEl, state.errorCurve);
+    const lbwEl = leftPanel.querySelector('#lbw-container');
+    if (lbwEl) lbwEl.innerHTML = renderLbwHtml(state.lbw);
   } catch (err) {
     setBackendBadge(false);
     console.warn('FastAPI backend error:', err.message);
@@ -408,6 +537,7 @@ async function refreshTrackingMath() {
 
 // ---------- DELIVERY PLAYBACK ----------
 function startDelivery() {
+  closeLbwModal();
   overlay.clearClickedRay();
   state.paused = false;
   bottomBar.querySelector('#btn-pause').textContent = 'Pause';
@@ -419,7 +549,7 @@ function startDelivery() {
       line: state.line,
       length: state.length,
       releaseHeight: 2.04,
-      swing: 0.25,
+      swing: 0.0,
       spinRpm: 120,
       spinAxisDeg: 90,
       pitchGrip: 0.35,
@@ -456,14 +586,17 @@ function startReplay() {
 }
 
 function resetScene() {
+  closeLbwModal();
   state.phase = 'idle';
   state.delivery = null;
   state.simTime = 0;
   state.paused = false;
   state.reconstruction = null;
   state.errorCurve = null;
+  state.lbw = null;
   overlay.setTrueTrail([]);
   overlay.setReconstructedPath([]);
+  overlay.setLbwProjection(null);
   overlay.setBounceMarker(null);
   overlay.clearClickedRay();
   overlay.setBallPosition([0.36, 2.04, 8.95], 0, 0.016);
@@ -473,6 +606,8 @@ function resetScene() {
   if (mathEl) renderMathPanel(mathEl, state.analysis, null);
   const chartEl = leftPanel.querySelector('#error-chart-container');
   if (chartEl) renderErrorChart(chartEl, null);
+  const lbwEl = leftPanel.querySelector('#lbw-container');
+  if (lbwEl) lbwEl.innerHTML = renderLbwHtml(null);
   refreshCameraRays();
 }
 
