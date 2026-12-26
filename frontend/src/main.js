@@ -383,22 +383,41 @@ document.getElementById('btn-close-lbw').addEventListener('click', closeLbwModal
  *  - Cycles cleanly: TOP VIEW (Pitching) -> SIDE VIEW (Impact) -> STUMP VIEW (Wickets + OUT/NOT OUT + Reason)
  */
 async function takeLbwReview() {
-  if (!state.analysis || state.analysis.rank < 3) {
+  if (!state.analysis) {
+    showToast('NumPy API Offline — start the backend server (:8000) for LBW Review.');
+    return;
+  }
+  if (state.analysis.rank < 3) {
     showToast('Need 2+ non-parallel cameras (Rank 3) to take LBW Review!');
     return;
   }
   if (!state.delivery || !state.reconstruction) {
-    startDelivery();
+    startDelivery(true);
     return;
   }
 
   closeLbwModal();
-  const lbw = await api.predictLbw(
-    state.reconstruction.estimatedPoints,
-    state.delivery.trackingTimes,
-    state.delivery.bounceIndex,
-    STUMPS_Z,
-  );
+  let lbw;
+  try {
+    lbw = await api.predictLbw(
+      state.reconstruction.estimatedPoints,
+      state.delivery.trackingTimes,
+      state.delivery.bounceIndex,
+      STUMPS_Z,
+      state.delivery.padImpactPoint || null,
+    );
+  } catch (err) {
+    showToast(`LBW Review failed: ${err.message}`);
+    return;
+  }
+  if (state.delivery.batHit) {
+    lbw = {
+      ...lbw,
+      impact: 'BAT HIT',
+      decision: 'NOT OUT',
+      reason: 'Ball hit the bat before pad — NOT OUT (showing projected path)',
+    };
+  }
   state.lbw = lbw;
   overlay.setLbwProjection(lbw);
   overlay.setDrsMatVisible(true);
@@ -534,12 +553,21 @@ async function refreshTrackingMath() {
       state.errorCurve = curveRes.curve;
 
       if (rec.rank === 3) {
-        const lbw = await api.predictLbw(
+        let lbw = await api.predictLbw(
           rec.estimatedPoints,
           state.delivery.trackingTimes,
           state.delivery.bounceIndex,
           STUMPS_Z,
+          state.delivery.padImpactPoint || null,
         );
+        if (state.delivery.batHit) {
+          lbw = {
+            ...lbw,
+            impact: 'BAT HIT',
+            decision: 'NOT OUT',
+            reason: 'Ball hit the bat before pad — NOT OUT',
+          };
+        }
         state.lbw = lbw;
         overlay.setLbwProjection(lbw);
       } else {
