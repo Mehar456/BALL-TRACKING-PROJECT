@@ -8,13 +8,17 @@ An interactive **Module 4 Linear Algebra** web app showing how a camera acts as 
 
 Each virtual tracking camera $i$ at spherical angles $(\text{azimuth}, \text{elevation})$ is modeled as an **orthographic projection matrix** $A_i \in \mathbb{R}^{2 \times 3}$ whose rows are the camera's orthonormal screen-right ($\mathbf{r}_i$) and screen-up ($\mathbf{u}_i$) unit vectors:
 
-$$A_i = \begin{bmatrix} \mathbf{r}_i^T \\ \mathbf{u}_i^T \end{bmatrix}, \qquad A_i \mathbf{p} = \begin{bmatrix} u \\ v \end{bmatrix}$$
+```math
+A_i = \begin{bmatrix} \mathbf{r}_i^T \\ \mathbf{u}_i^T \end{bmatrix}, \qquad A_i \mathbf{p} = \begin{bmatrix} u \\ v \end{bmatrix}
+```
 
 > **Important Note (Linear vs Nonlinear Cameras):** Real broadcast cameras use *perspective* projection (dividing by depth $z$), which is **nonlinear**. This app uses **orthographic projection** for all tracking math so each camera is a genuine linear transformation. Perspective is used *only* for rendering the 3D stadium view.
 
 Stacking $k$ cameras produces $A \in \mathbb{R}^{2k \times 3}$. By the **Rank-Nullity Theorem**:
-rank(A) + nullity(A) = 3
-$$\operatorname{rank}(A) + \operatorname{nullity}(A) = 3$$
+
+```math
+\mathrm{rank}(A) + \mathrm{nullity}(A) = 3
+```
 
 - **1 Camera:** `Rank 2 + Nullity 1 = 3` — The 1D null space $\mathcal{N}(A_1)$ is the camera's **line of sight** (dashed ray through the ball). Every point along that ray maps to the same 2D pixel, so depth is lost.
 - **2 Parallel / Opposite Cameras:** `Rank 2 + Nullity 1 = 3` — Adding a second camera along the same (or 180° opposite) ray adds no new independent row. The app displays a warning.
