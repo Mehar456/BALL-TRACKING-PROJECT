@@ -13,11 +13,161 @@ import * as THREE from 'three';
 import { TEAMS } from '../data/squads.js';
 import { FIELDER_SPOTS } from '../physics/ballPhysics.js';
 
+function createFaceTexture({
+  skinHex = 0xc68652,
+  hairHex = 0x1e1b18,
+  eyeHex = 0x2b1d14,
+  beardStyle = 'stubble', // 'none' | 'stubble' | 'full' | 'mustache'
+} = {}) {
+  // 2:1 equirectangular aspect ratio so spherical UV mapping is undistorted
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+
+  const skinColor = new THREE.Color(skinHex);
+  const hairColor = new THREE.Color(hairHex);
+  const eyeColor = new THREE.Color(eyeHex);
+  const toCss = (c, a = 1) =>
+    `rgba(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)}, ${a})`;
+  const cx = w / 2; // 256 = front center (+Z)
+
+  // Base skin
+  ctx.fillStyle = toCss(skinColor);
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle facial contour & cheek warmth
+  [-26, 26].forEach((dx) => {
+    const cg = ctx.createRadialGradient(cx + dx, 146, 2, cx + dx, 146, 20);
+    cg.addColorStop(0, 'rgba(205, 95, 80, 0.22)');
+    cg.addColorStop(1, 'rgba(205, 95, 80, 0)');
+    ctx.fillStyle = cg;
+    ctx.fillRect(cx + dx - 22, 124, 44, 44);
+  });
+
+  // Under-chin / neck shadow
+  const neckGrad = ctx.createLinearGradient(0, 190, 0, h);
+  neckGrad.addColorStop(0, 'rgba(40, 20, 10, 0)');
+  neckGrad.addColorStop(1, 'rgba(40, 20, 10, 0.35)');
+  ctx.fillStyle = neckGrad;
+  ctx.fillRect(0, 190, w, h - 190);
+
+  // Hair on crown and back of head (edges x < 140 and x > 372 are back -Z)
+  ctx.fillStyle = toCss(hairColor);
+  ctx.fillRect(0, 0, w, 74);
+  ctx.fillRect(0, 68, 138, 110);
+  ctx.fillRect(w - 138, 68, 138, 110);
+  // Sideburns
+  ctx.fillRect(cx - 86, 102, 12, 42);
+  ctx.fillRect(cx + 74, 102, 12, 42);
+
+  // Natural rounded forehead hairline
+  ctx.fillStyle = toCss(skinColor);
+  ctx.beginPath();
+  ctx.ellipse(cx, 92, 68, 24, 0, Math.PI, Math.PI * 2);
+  ctx.fill();
+
+  // Eyebrows
+  ctx.strokeStyle = toCss(hairColor, 0.92);
+  ctx.lineWidth = 4.2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - 32, 114);
+  ctx.quadraticCurveTo(cx - 21, 108, cx - 10, 113);
+  ctx.moveTo(cx + 10, 113);
+  ctx.quadraticCurveTo(cx + 21, 108, cx + 32, 114);
+  ctx.stroke();
+
+  // Eyes (proportional, realistic spacing at cx ± 21)
+  [cx - 21, cx + 21].forEach((ex) => {
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.ellipse(ex, 125, 8.5, 4.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = toCss(eyeColor);
+    ctx.beginPath();
+    ctx.arc(ex, 125, 4.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#09090b';
+    ctx.beginPath();
+    ctx.arc(ex, 125, 2.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(ex + 1.2, 123.5, 1.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(30, 20, 15, 0.68)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(ex, 124.2, 8.8, 4.6, 0, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.stroke();
+  });
+
+  // Nose bridge highlight & soft tip/nostril shadow
+  ctx.fillStyle = 'rgba(255, 242, 230, 0.24)';
+  ctx.fillRect(cx - 2.5, 124, 5, 22);
+  ctx.fillStyle = 'rgba(65, 35, 20, 0.30)';
+  ctx.beginPath();
+  ctx.ellipse(cx, 149, 7.5, 3.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Beard / stubble / mustache
+  if (beardStyle === 'full') {
+    ctx.fillStyle = toCss(hairColor, 0.88);
+    ctx.beginPath();
+    ctx.moveTo(cx - 52, 146);
+    ctx.quadraticCurveTo(cx - 48, 202, cx, 208);
+    ctx.quadraticCurveTo(cx + 48, 202, cx + 52, 146);
+    ctx.quadraticCurveTo(cx + 28, 165, cx, 161);
+    ctx.quadraticCurveTo(cx - 28, 165, cx - 52, 146);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(cx, 159, 17, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (beardStyle === 'stubble') {
+    ctx.fillStyle = toCss(hairColor, 0.25);
+    ctx.beginPath();
+    ctx.moveTo(cx - 50, 148);
+    ctx.quadraticCurveTo(cx - 44, 198, cx, 202);
+    ctx.quadraticCurveTo(cx + 44, 198, cx + 50, 148);
+    ctx.quadraticCurveTo(cx + 24, 166, cx, 164);
+    ctx.quadraticCurveTo(cx - 24, 166, cx - 50, 148);
+    ctx.fill();
+  } else if (beardStyle === 'mustache') {
+    ctx.fillStyle = toCss(hairColor, 0.90);
+    ctx.beginPath();
+    ctx.ellipse(cx, 158, 16, 4.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Lips / mouth
+  ctx.strokeStyle = 'rgba(135, 62, 56, 0.88)';
+  ctx.lineWidth = 3.2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - 11, 167);
+  ctx.quadraticCurveTo(cx, 171, cx + 11, 167);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createHumanoid({
   jerseyHex = 0x1a56db,
   accentHex = 0xff6b00,
   trouserHex = 0x0f2d7a,
   skinHex = 0xc68652,
+  hairHex = 0x1e1b18,
+  eyeHex = 0x2b1d14,
+  beardStyle = 'stubble',
   helmet = false,
   helmetHex = 0x0f2d7a,
   pads = false,
@@ -51,19 +201,38 @@ function createHumanoid({
   stripe.position.y = 0.44;
   hips.add(stripe);
 
-  // Head
+  // Head with realistic procedural face texture + sculpted nose & ears
   const headGroup = new THREE.Group();
   headGroup.position.y = 0.74;
   hips.add(headGroup);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 12, 10), skinMat);
+  const faceTex = createFaceTexture({ skinHex, hairHex, eyeHex, beardStyle });
+  const headMat = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.58 });
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.145, 20, 16, -Math.PI / 2, Math.PI * 2),
+    headMat,
+  );
   head.castShadow = true;
   headGroup.add(head);
 
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.017, 10, 8), skinMat);
+  nose.scale.set(0.75, 1.35, 1.15);
+  nose.position.set(0, -0.014, 0.141);
+  headGroup.add(nose);
+
+  [-1, 1].forEach((side) => {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), skinMat);
+    ear.scale.set(0.45, 1.0, 0.7);
+    ear.position.set(side * 0.144, -0.005, 0.0);
+    headGroup.add(ear);
+  });
+
+  let helmMat = null;
   if (helmet) {
+    helmMat = new THREE.MeshStandardMaterial({ color: helmetHex, roughness: 0.35, metalness: 0.25 });
     const helm = new THREE.Mesh(
-      new THREE.SphereGeometry(0.165, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      new THREE.MeshStandardMaterial({ color: helmetHex, roughness: 0.35, metalness: 0.25 }),
+      new THREE.SphereGeometry(0.165, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      helmMat,
     );
     helm.position.y = 0.015;
     headGroup.add(helm);
@@ -75,17 +244,26 @@ function createHumanoid({
     headGroup.add(grille);
   } else if (hat) {
     const brim = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.24, 0.02, 14),
+      new THREE.CylinderGeometry(0.24, 0.24, 0.02, 16),
       new THREE.MeshStandardMaterial({ color: hatHex, roughness: 0.7 }),
     );
     brim.position.y = 0.08;
     headGroup.add(brim);
     const crown = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.13, 0.145, 0.12, 12),
+      new THREE.CylinderGeometry(0.13, 0.145, 0.12, 14),
       new THREE.MeshStandardMaterial({ color: hatHex, roughness: 0.7 }),
     );
     crown.position.y = 0.14;
     headGroup.add(crown);
+  } else {
+    // 3D hair volume on top/back for players without helmet or hat
+    const hairCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.151, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.48),
+      new THREE.MeshStandardMaterial({ color: hairHex, roughness: 0.85 }),
+    );
+    hairCap.position.set(0, 0.012, -0.012);
+    hairCap.rotation.x = -0.22;
+    headGroup.add(hairCap);
   }
 
   // Arms
@@ -181,7 +359,7 @@ function createHumanoid({
     jerseyMat,
     accentMat,
     trouserMat,
-    helmMat: helmet ? headGroup.children[1].material : null,
+    helmMat,
   };
 }
 
@@ -198,7 +376,14 @@ export class MatchPlayers {
     this.bowlingTeamCode = 'IND';
     this.battingTeamCode = 'AUS';
 
-    this.bowler = createHumanoid({ jerseyHex: TEAMS.IND.primaryHex, accentHex: TEAMS.IND.secondaryHex, trouserHex: TEAMS.IND.primaryHex });
+    this.bowler = createHumanoid({
+      jerseyHex: TEAMS.IND.primaryHex,
+      accentHex: TEAMS.IND.secondaryHex,
+      trouserHex: TEAMS.IND.primaryHex,
+      skinHex: 0xc2804e,
+      hairHex: 0x181512,
+      beardStyle: 'full',
+    });
     this.bowler.root.position.set(0.5, 0, 18.0);
     this.bowler.root.rotation.y = Math.PI; // Facing -Z (toward batsman)
     this.scene.add(this.bowler.root);
@@ -207,6 +392,10 @@ export class MatchPlayers {
       jerseyHex: TEAMS.AUS.primaryHex,
       accentHex: TEAMS.AUS.secondaryHex,
       trouserHex: TEAMS.AUS.primaryHex,
+      skinHex: 0xe2af88,
+      hairHex: 0x4b3621,
+      eyeHex: 0x2563eb,
+      beardStyle: 'stubble',
       helmet: true,
       helmetHex: TEAMS.AUS.helmetHex,
       pads: true,
@@ -222,6 +411,9 @@ export class MatchPlayers {
       jerseyHex: TEAMS.IND.primaryHex,
       accentHex: TEAMS.IND.secondaryHex,
       trouserHex: TEAMS.IND.primaryHex,
+      skinHex: 0xb97646,
+      hairHex: 0x1c1917,
+      beardStyle: 'stubble',
       pads: true,
       padHex: 0xf1f5f9,
       gloves: true,
@@ -234,6 +426,9 @@ export class MatchPlayers {
       jerseyHex: 0xf8fafc,
       accentHex: 0x0f172a,
       trouserHex: 0x1e293b,
+      skinHex: 0xd9a178,
+      hairHex: 0x64748b,
+      beardStyle: 'mustache',
       hat: true,
       hatHex: 0xffffff,
     });
@@ -241,12 +436,26 @@ export class MatchPlayers {
     this.umpire.root.rotation.y = Math.PI;
     this.scene.add(this.umpire.root);
 
+    const fielderLooks = [
+      { skinHex: 0xc68652, hairHex: 0x181512, beardStyle: 'full' },
+      { skinHex: 0xb57242, hairHex: 0x1c1917, beardStyle: 'stubble' },
+      { skinHex: 0xd29466, hairHex: 0x292524, beardStyle: 'none' },
+      { skinHex: 0x9c5d36, hairHex: 0x141210, beardStyle: 'full' },
+      { skinHex: 0xc98a5b, hairHex: 0x1f1b18, beardStyle: 'mustache' },
+      { skinHex: 0xba7949, hairHex: 0x181512, beardStyle: 'stubble' },
+      { skinHex: 0xd79b6f, hairHex: 0x27201c, beardStyle: 'none' },
+      { skinHex: 0xae6c3e, hairHex: 0x171412, beardStyle: 'full' },
+      { skinHex: 0xc48252, hairHex: 0x1c1917, beardStyle: 'stubble' },
+    ];
+
     this.fieldersGroup = new THREE.Group();
-    this.fielders = FIELDER_SPOTS.map((spot) => {
+    this.fielders = FIELDER_SPOTS.map((spot, idx) => {
+      const look = fielderLooks[idx % fielderLooks.length];
       const f = createHumanoid({
         jerseyHex: TEAMS.IND.primaryHex,
         accentHex: TEAMS.IND.secondaryHex,
         trouserHex: TEAMS.IND.primaryHex,
+        ...look,
       });
       f.root.position.set(spot.x, 0, spot.z);
       f.root.lookAt(0, 0, -8.8);
@@ -306,9 +515,10 @@ export class MatchPlayers {
     this.bowler.legL.rotation.set(0, 0, 0);
     this.bowler.legR.rotation.set(0, 0, 0);
 
-    // Batsman batting stance (side-on facing off-side)
+    // Batsman batting stance (side-on facing off-side, head turned toward bowler)
     this.batsman.root.position.set(0.28 * batSign, 0, -8.7);
     this.batsman.root.rotation.y = batSign * 1.12;
+    this.batsman.headGroup.rotation.y = -batSign * 0.85;
     this.batsman.hips.position.y = 0.86;
     this.batsman.hips.rotation.set(0.18, 0, 0);
     this.batsman.armR.rotation.set(-0.45, 0, 0);

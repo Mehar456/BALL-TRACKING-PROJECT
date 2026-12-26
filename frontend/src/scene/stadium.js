@@ -77,13 +77,8 @@ export class CricketStadium {
     rope.position.y = 0.14;
     this.scene.add(rope);
 
-    // Subtle low architectural stadium bowl rim for 360° depth reference
-    const rim = new THREE.Mesh(
-      new THREE.CylinderGeometry(BOUNDARY_RADIUS + 4, BOUNDARY_RADIUS + 1.5, 6.5, 72, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x162644, roughness: 0.85, side: THREE.DoubleSide }),
-    );
-    rim.position.y = 3.25;
-    this.scene.add(rim);
+    // Tiered stadium stands & outer bowl wall
+    this._buildStandsAndCrowd();
 
     // Cricket Pitch (20.12 m between stumps, 3.05 m wide)
     const pitch = new THREE.Mesh(
@@ -117,6 +112,113 @@ export class CricketStadium {
     const retCenterZ = popZ - inwardSign * (retLen / 2);
     addLine(-1.32, retCenterZ, lw, retLen);
     addLine(1.32, retCenterZ, lw, retLen);
+  }
+
+  _buildStandsAndCrowd() {
+    const tierCount = 4;
+    const baseR = BOUNDARY_RADIUS + 1.8;
+    const tierDepth = 2.0;
+    const tierRise = 1.45;
+
+    // Outer stadium wall behind top tier
+    const outerR = baseR + tierCount * tierDepth + 0.8;
+    const totalH = tierCount * tierRise + 2.2;
+    const wall = new THREE.Mesh(
+      new THREE.CylinderGeometry(outerR, outerR - 0.6, totalH, 72, 1, true),
+      new THREE.MeshStandardMaterial({ color: 0x101e38, roughness: 0.88, side: THREE.DoubleSide }),
+    );
+    wall.position.y = totalH / 2;
+    this.scene.add(wall);
+
+    // Stepped concrete/slate seating tiers
+    const tierMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9, side: THREE.DoubleSide });
+    const riserMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.92, side: THREE.DoubleSide });
+    const crowdSlots = [];
+
+    for (let t = 0; t < tierCount; t++) {
+      const rIn = baseR + t * tierDepth;
+      const rOut = rIn + tierDepth;
+      const y = 1.0 + t * tierRise;
+
+      const tread = new THREE.Mesh(new THREE.RingGeometry(rIn, rOut, 72), tierMat);
+      tread.rotation.x = -Math.PI / 2;
+      tread.position.y = y;
+      this.scene.add(tread);
+
+      const riser = new THREE.Mesh(new THREE.CylinderGeometry(rIn, rIn, tierRise, 72, 1, true), riserMat);
+      riser.position.y = y - tierRise / 2;
+      this.scene.add(riser);
+
+      // Compute spectator positions along this tier
+      const rMid = (rIn + rOut) * 0.5;
+      const circumference = 2 * Math.PI * rMid;
+      const count = Math.floor(circumference / 1.25);
+      for (let i = 0; i < count; i++) {
+        // Leave small aisle gaps every 24 seats
+        if (i % 24 === 0) continue;
+        const angle = (i / count) * Math.PI * 2 + (t % 2) * 0.012 + (Math.random() - 0.5) * 0.008;
+        const rJitter = rMid + (Math.random() - 0.5) * 0.45;
+        crowdSlots.push({
+          x: Math.cos(angle) * rJitter,
+          y: y + 0.32,
+          z: Math.sin(angle) * rJitter,
+          angle,
+          phase: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+
+    // Instanced spectators (1 draw call for torsos, 1 for heads)
+    const n = crowdSlots.length;
+    const torsoGeo = new THREE.BoxGeometry(0.42, 0.52, 0.26);
+    const torsoMat = new THREE.MeshStandardMaterial({ roughness: 0.75 });
+    const headGeo = new THREE.SphereGeometry(0.145, 8, 6);
+    const headMat = new THREE.MeshStandardMaterial({ roughness: 0.65 });
+
+    const torsos = new THREE.InstancedMesh(torsoGeo, torsoMat, n);
+    const heads = new THREE.InstancedMesh(headGeo, headMat, n);
+
+    const shirtPalette = [
+      0x1d4ed8, // Royal blue (IND)
+      0x2563eb, // Blue
+      0xeab308, // Canary gold (AUS)
+      0xfacc15, // Gold
+      0xf8fafc, // White
+      0xef4444, // Red
+      0x0ea5e9, // Sky blue
+      0x16a34a, // Green
+      0xf97316, // Saffron
+    ];
+    const skinPalette = [0xc68652, 0xb57242, 0xe2af88, 0xd29466, 0x9c5d36];
+
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+
+    crowdSlots.forEach((s, idx) => {
+      dummy.position.set(s.x, s.y, s.z);
+      dummy.rotation.set(0, Math.atan2(-s.x, -s.z), 0); // Face pitch center
+      dummy.scale.setScalar(0.92 + (idx % 5) * 0.04);
+      dummy.updateMatrix();
+      torsos.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(s.x, s.y + 0.42, s.z);
+      dummy.updateMatrix();
+      heads.setMatrixAt(idx, dummy.matrix);
+
+      color.setHex(shirtPalette[(idx * 7 + Math.floor(s.phase * 10)) % shirtPalette.length]);
+      torsos.setColorAt(idx, color);
+
+      color.setHex(skinPalette[(idx * 3) % skinPalette.length]);
+      heads.setColorAt(idx, color);
+    });
+
+    torsos.instanceMatrix.needsUpdate = true;
+    heads.instanceMatrix.needsUpdate = true;
+    if (torsos.instanceColor) torsos.instanceColor.needsUpdate = true;
+    if (heads.instanceColor) heads.instanceColor.needsUpdate = true;
+
+    this.scene.add(torsos);
+    this.scene.add(heads);
   }
 
   _buildStumps() {

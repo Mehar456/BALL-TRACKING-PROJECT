@@ -41,6 +41,32 @@ class SoundEngine {
     return buffer;
   }
 
+  playBowlRelease() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = ctx.currentTime;
+
+    // Crisp leather-in-air whoosh on delivery release
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.frequency.exponentialRampToValueAtTime(340, now + 0.17);
+    filter.Q.setValueAtTime(1.8, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + 0.19);
+  }
+
   playBounce() {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -120,7 +146,7 @@ class SoundEngine {
     });
   }
 
-  playCrowdCheer(duration = 1.6) {
+  playCrowdCheer(duration = 1.8, intensity = 1.0) {
     const ctx = this.ensureContext();
     if (!ctx || !this.noiseBuffer) return;
     const now = ctx.currentTime;
@@ -132,14 +158,15 @@ class SoundEngine {
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(750, now);
-    filter.frequency.linearRampToValueAtTime(1350, now + duration * 0.35);
+    filter.frequency.linearRampToValueAtTime(1450 * Math.min(1.25, intensity), now + duration * 0.35);
     filter.frequency.linearRampToValueAtTime(680, now + duration);
-    filter.Q.setValueAtTime(1.1, now);
+    filter.Q.setValueAtTime(0.95, now);
 
+    const peak = Math.min(0.38, 0.22 * intensity);
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.18, now + 0.18);
-    gain.gain.setValueAtTime(0.16, now + duration * 0.55);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.16);
+    gain.gain.setValueAtTime(peak * 0.9, now + duration * 0.55);
     gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
     src.connect(filter);
